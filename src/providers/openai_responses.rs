@@ -123,10 +123,13 @@ impl OpenAIResponsesProvider {
         // Codex mode requires additional fields per the TS reference implementation.
         // tool_choice and parallel_tool_calls are always sent (not conditional on tools).
         let (tool_choice, parallel_tool_calls, text, include, reasoning) = if self.codex_mode {
-            let effort = options
+            let reasoning = options
                 .thinking_level
-                .as_ref()
-                .map_or_else(|| "high".to_string(), ToString::to_string);
+                .filter(|level| *level != crate::model::ThinkingLevel::Off)
+                .map(|level| OpenAIResponsesReasoning {
+                    effort: level.to_string(),
+                    summary: Some("auto"),
+                });
             (
                 Some("auto"),
                 Some(true),
@@ -134,10 +137,7 @@ impl OpenAIResponsesProvider {
                     verbosity: "medium",
                 }),
                 Some(vec!["reasoning.encrypted_content"]),
-                Some(OpenAIResponsesReasoning {
-                    effort,
-                    summary: Some("auto"),
-                }),
+                reasoning,
             )
         } else {
             (None, None, None, None, None)
@@ -2579,6 +2579,54 @@ mod tests {
             captured.headers.get("session_id").map(String::as_str),
             Some("session-abc")
         );
+    }
+
+    #[test]
+    fn test_codex_mode_omits_reasoning_when_thinking_is_off() {
+        let provider = OpenAIResponsesProvider::new("gpt-5.5")
+            .with_provider_name("openai-codex")
+            .with_api_name("openai-codex-responses")
+            .with_codex_mode(true);
+        let context = Context::owned(
+            None,
+            vec![Message::User(crate::model::UserMessage {
+                content: UserContent::Text("ping".to_string()),
+                timestamp: 0,
+            })],
+            Vec::new(),
+        );
+        let options = StreamOptions {
+            thinking_level: Some(crate::model::ThinkingLevel::Off),
+            ..Default::default()
+        };
+
+        let body = serde_json::to_value(provider.build_request(&context, &options))
+            .expect("request body json");
+        assert!(body.get("reasoning").is_none());
+    }
+
+    #[test]
+    fn test_codex_mode_sends_supported_reasoning_effort_when_enabled() {
+        let provider = OpenAIResponsesProvider::new("gpt-5.5")
+            .with_provider_name("openai-codex")
+            .with_api_name("openai-codex-responses")
+            .with_codex_mode(true);
+        let context = Context::owned(
+            None,
+            vec![Message::User(crate::model::UserMessage {
+                content: UserContent::Text("ping".to_string()),
+                timestamp: 0,
+            })],
+            Vec::new(),
+        );
+        let options = StreamOptions {
+            thinking_level: Some(crate::model::ThinkingLevel::Medium),
+            ..Default::default()
+        };
+
+        let body = serde_json::to_value(provider.build_request(&context, &options))
+            .expect("request body json");
+        assert_eq!(body.pointer("/reasoning/effort"), Some(&json!("medium")));
     }
 
     #[test]
